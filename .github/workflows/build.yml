@@ -4,9 +4,9 @@ name: Build Nursultan Clean 1.21.11
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: read
@@ -16,127 +16,79 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find and extract source ZIP
+      - name: Find exact fixed source ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1)"
+          ZIP="NursultanClean-1.21.11-api-fixed-source.zip"
 
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Source ZIP not found!"
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: $ZIP not found in repository root"
+            echo "Available ZIP files:"
+            find . -type f -iname '*.zip'
             exit 1
           fi
 
-          echo "Using ZIP: $ZIP"
+          echo "Using source: $ZIP"
           mkdir -p extracted
           unzip -q "$ZIP" -d extracted
 
-      - name: Find Gradle project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
+          PROJECT="extracted/67srcfix/clean-client"
 
-          BUILD_FILE="$(find extracted -type f \( -name build.gradle -o -name build.gradle.kts \) | head -n 1)"
+          test -f "$PROJECT/build.gradle"
+          test -f "$PROJECT/src/main/resources/fabric.mod.json"
 
-          if [ -z "$BUILD_FILE" ]; then
-            echo "ERROR: Gradle build file not found!"
-            find extracted -maxdepth 5 -type f
+          if grep -R -n \
+            -e 'mc.gameMode.ensureHasSentCarriedItem()' \
+            -e 'getBoostedEntity()' \
+            "$PROJECT/src/main/java"; then
+            echo "ERROR: Old incompatible source detected"
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$BUILD_FILE")"
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project: $PROJECT_DIR"
+          echo "Verified fixed source."
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "21"
 
-      - name: Setup Gradle 9.2.0
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.2.0'
+          gradle-version: "9.2.0"
 
-      - name: Fix Gradle repository mode
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
+      - name: Fix repository mode
+        working-directory: extracted/67srcfix/clean-client
         run: |
-          set -euo pipefail
-
-          SETTINGS="settings.gradle"
-
-          if [ ! -f "$SETTINGS" ]; then
-            SETTINGS="settings.gradle.kts"
-          fi
-
-          if [ ! -f "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle not found!"
-            exit 1
-          fi
-
-          echo "Before patch:"
-          cat "$SETTINGS"
-
-          python3 - "$SETTINGS" <<'PY'
-          import pathlib
+          python3 - <<'PY'
+          from pathlib import Path
           import re
-          import sys
 
-          path = pathlib.Path(sys.argv[1])
-          content = path.read_text()
-
-          pattern = r'RepositoriesMode\.(?:PREFER_SETTINGS|FAIL_ON_PROJECT_REPOS)'
-          updated, count = re.subn(
-              pattern,
-              'RepositoriesMode.PREFER_PROJECT',
-              content
-          )
-
-          if count == 0:
-              print("ERROR: Repository mode declaration not found.")
-              sys.exit(1)
-
-          path.write_text(updated)
-          print(f"Updated {count} repository mode declaration(s).")
+          for name in ("settings.gradle", "settings.gradle.kts"):
+              p = Path(name)
+              if p.exists():
+                  s = p.read_text()
+                  s = re.sub(
+                      r'RepositoriesMode\.(PREFER_SETTINGS|FAIL_ON_PROJECT_REPOS)',
+                      'RepositoriesMode.PREFER_PROJECT',
+                      s
+                  )
+                  p.write_text(s)
           PY
 
-          echo "After patch:"
-          cat "$SETTINGS"
-
-      - name: Verify project
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f src/main/resources/fabric.mod.json
-          echo "Project verified."
-
-      - name: Build mod
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gradle clean build --no-daemon --stacktrace
-
-      - name: Show generated JARs
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          find build/libs -maxdepth 1 -type f -name '*.jar' -print
-          test -n "$(find build/libs -maxdepth 1 -type f -name '*.jar')"
+      - name: Build
+        working-directory: extracted/67srcfix/clean-client
+        run: gradle clean build --no-daemon --stacktrace
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
-          name: NursultanClean-Fabric-1.21.11
-          path: ${{ steps.project.outputs.dir }}/build/libs/*.jar
+          name: Nursultan-Clean-1.21.11
+          path: extracted/67srcfix/clean-client/build/libs/*.jar
           if-no-files-found: error
-          retention-days: 14
